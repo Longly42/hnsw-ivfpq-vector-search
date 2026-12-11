@@ -1,0 +1,30 @@
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 数据与索引产物（体积大，不入库）
+data/
+indexes/
+*.npy
+*.bin
+*.index
+
+# 编辑器 / 系统
+.vscode/settings.json.bak
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 日志与临时文件
+*.log
+tmp/
