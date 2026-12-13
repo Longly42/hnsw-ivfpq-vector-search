@@ -140,8 +140,8 @@ class BruteForceIndex:
         """已加入的向量条数。"""
         return self._size
 
-    def add(self, vectors: np.ndarray, ids: np.ndarray | None = None) -> None:
-        """追加向量。内部按倍增扩容，避免每次 add 都整块拷贝。"""
+    def add(self, vectors: np.ndarray, ids: np.ndarray | None = None) -> "BruteForceIndex":
+        """追加向量，返回 self 以便链式调用。内部按倍增扩容，避免每次整块拷贝。"""
         vecs = as_matrix(vectors, dtype=self.dtype)
         if vecs.shape[1] != self.dim:
             raise ValueError(f"维度不一致：期望 {self.dim}，收到 {vecs.shape[1]}")
@@ -158,6 +158,7 @@ class BruteForceIndex:
         self._vecs[self._size : need] = vecs
         self._size = need
         self._norms = None                     # 模长缓存失效
+        return self
 
     def build(self) -> "BruteForceIndex":
         """预计算每条向量的模长平方，检索时直接复用。"""
