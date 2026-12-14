@@ -19,7 +19,9 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from benchutil import evaluate, recall_at_k  # noqa: E402
 from vs.distance import BruteForceIndex  # noqa: E402
 from vs.ivf import IvfIndex  # noqa: E402
 
@@ -30,14 +32,8 @@ NLISTS = (64, 128, 256)
 NPROBES = (1, 2, 4, 8, 16, 32)
 
 
-def recall_at_k(found: np.ndarray, reference: np.ndarray, k: int) -> float:
-    hits = sum(len(set(a[:k]) & set(b[:k])) for a, b in zip(found, reference))
-    return hits / (len(found) * k)
-
-
 def main() -> None:
-    args = sys.argv[1:]
-    random_mode = "--random" in args
+    random_mode = "--random" in sys.argv[1:]
     rng = np.random.default_rng(SEED)
 
     if random_mode:
@@ -60,16 +56,9 @@ def main() -> None:
     print("=" * 78)
 
     flat = BruteForceIndex(dim=dim).add(vecs).build()
-    flat_lat: list[float] = []
-    reference = []
-    for q in queries:
-        t0 = time.perf_counter()
-        _, got = flat.search(q, k=10)
-        flat_lat.append((time.perf_counter() - t0) * 1000)
-        reference.append(got[0])
-    want = np.asarray(reference)
-    flat_p50 = float(np.percentile(flat_lat, 50))
-    print(f"暴力扫描 P50 : {flat_p50:.2f} ms（参照）")
+    flat_eval = evaluate(flat.search, queries, k=10)
+    want = flat_eval["found"]
+    print(f"暴力扫描 P50 : {flat_eval['p50']:.2f} ms（参照）")
     print()
 
     for nlist in NLISTS:
@@ -78,27 +67,20 @@ def main() -> None:
         t0 = time.perf_counter()
         index.build()
         train_s = time.perf_counter() - t0
-        print(f"nlist={nlist}  训练耗时 {train_s:.1f} s  "
-              f"惯性 {index.inertia:.0f}  实际簇数 {index.nlist}")
-        print(f"{'nprobe':>7}  {'Recall@10':>10}  {'P50(ms)':>9}  {'扫描条数':>9}  {'扫描比例':>9}")
+        print(f"nlist={nlist}  训练 {train_s:.1f} s  惯性 {index.inertia:.0f}  "
+              f"实际簇数 {index.nlist}")
+        print(f"{'nprobe':>7}  {'Recall@10':>10}  {'P50(ms)':>9}  {'P95(ms)':>9}  "
+              f"{'扫描条数':>9}  {'扫描比例':>9}  {'vs 暴力':>8}")
         for nprobe in NPROBES:
             if nprobe > index.nlist:
                 continue
             index.nprobe = nprobe
-            for i in range(3):
-                index.search(queries[i], k=10)
-
-            lat: list[float] = []
-            found = []
-            for q in queries:
-                t0 = time.perf_counter()
-                _, got = index.search(q, k=10)
-                lat.append((time.perf_counter() - t0) * 1000)
-                found.append(got[0])
-            rec = recall_at_k(np.asarray(found), want, 10)
+            res = evaluate(index.search, queries, k=10)
+            rec = recall_at_k(res["found"], want, 10)
             scanned = index.last_scanned
-            print(f"{nprobe:>7}  {rec:>10.3f}  {np.percentile(lat, 50):>9.2f}  "
-                  f"{scanned:>9}  {scanned / index.size:>8.1%}")
+            print(f"{nprobe:>7}  {rec:>10.3f}  {res['p50']:>9.2f}  {res['p95']:>9.2f}  "
+                  f"{scanned:>9}  {scanned / index.size:>8.1%}  "
+                  f"{flat_eval['p50'] / res['p50']:>7.1f}×")
         print("-" * 78)
 
     print("=" * 78)

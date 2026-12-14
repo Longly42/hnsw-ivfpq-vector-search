@@ -21,18 +21,15 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from benchutil import evaluate, recall_at_k  # noqa: E402
 from vs.distance import BruteForceIndex  # noqa: E402
 from vs.hnsw import HnswIndex  # noqa: E402
 
 REAL_VECTORS = Path(r"E:\workcode\rag-hybrid-retrieval-qa\data\index\embeddings.npy")
 N_QUERIES = 100
 SEED = 42
-
-
-def recall_at_k(found: np.ndarray, reference: np.ndarray, k: int) -> float:
-    hits = sum(len(set(a[:k]) & set(b[:k])) for a, b in zip(found, reference))
-    return hits / (len(found) * k)
 
 
 def main() -> None:
@@ -62,17 +59,10 @@ def main() -> None:
     print(f"HNSW 单层图基准  {source}  Top-10")
     print("=" * 72)
 
-    # 暴力扫描参照 + 基线延迟
     flat = BruteForceIndex(dim=dim).add(vecs).build()
-    flat_lat: list[float] = []
-    reference = []
-    for q in queries:
-        t0 = time.perf_counter()
-        _, got = flat.search(q, k=10)
-        flat_lat.append((time.perf_counter() - t0) * 1000)
-        reference.append(got[0])
-    want = np.asarray(reference)
-    print(f"暴力扫描 P50         : {np.percentile(flat_lat, 50):.2f} ms（参照）")
+    flat_eval = evaluate(flat.search, queries, k=10)
+    want = flat_eval["found"]
+    print(f"暴力扫描 P50         : {flat_eval['p50']:.2f} ms（参照）")
 
     # 高维随机向量需要 M=48，真实语料 M=16 就够
     M = 48 if random_mode else 16
@@ -83,27 +73,17 @@ def main() -> None:
     print(f"构建耗时             : {build_s:.1f} s（{len(vecs) / build_s:.0f} 条/s）")
     print(f"平均出度 / 上限      : {index.average_degree:.1f} / {M}")
 
-    print("-" * 72)
-    print(f"{'efSearch':>8}  {'Recall@10':>10}  {'P50(ms)':>9}  {'P95(ms)':>9}  {'访问节点':>9}")
-    print("-" * 72)
+    print("-" * 80)
+    print(f"{'efSearch':>8}  {'Recall@10':>10}  {'P50(ms)':>9}  {'P95(ms)':>9}  "
+          f"{'访问节点':>9}  {'vs 暴力':>8}")
+    print("-" * 80)
     for ef in (16, 32, 64, 128, 256):
         index.ef_search = ef
-        for i in range(3):
-            index.search(queries[i], k=10)
-
-        latencies: list[float] = []
-        visits: list[int] = []
-        found = []
-        for q in queries:
-            t0 = time.perf_counter()
-            _, got = index.search(q, k=10)
-            latencies.append((time.perf_counter() - t0) * 1000)
-            visits.append(index.last_visited)
-            found.append(got[0])
-        rec = recall_at_k(np.asarray(found), want, 10)
-        print(f"{ef:>8}  {rec:>10.3f}  {np.percentile(latencies, 50):>9.2f}  "
-              f"{np.percentile(latencies, 95):>9.2f}  {np.mean(visits):>9.0f}")
-    print("=" * 72)
+        res = evaluate(index.search, queries, k=10)
+        rec = recall_at_k(res["found"], want, 10)
+        print(f"{ef:>8}  {rec:>10.3f}  {res['p50']:>9.2f}  {res['p95']:>9.2f}  "
+              f"{index.last_visited:>9}  {flat_eval['p50'] / res['p50']:>7.1f}×")
+    print("=" * 80)
 
 
 if __name__ == "__main__":

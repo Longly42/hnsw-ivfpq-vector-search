@@ -30,7 +30,40 @@ import numpy as np
 
 from .distance import as_matrix, l2_sq, l2_sq_single, topk_from_dist
 
-__all__ = ["kmeans", "IvfIndex"]
+__all__ = ["kmeans", "probe_ranges", "IvfIndex"]
+
+
+def probe_ranges(
+    centroids: np.ndarray,
+    offsets: np.ndarray,
+    size: int,
+    nprobe: int,
+    q: np.ndarray,
+    k: int,
+) -> tuple[list[tuple[int, int]], int]:
+    """选出离查询最近的 nprobe 个簇，返回 (连续区间列表, 实际探测簇数)。
+
+    超过簇数上限时退化为全量区间；选中的簇装不下 k 条时同样退化。
+    IVF 与 IVF-PQ 共用这段剪枝逻辑，保证两者行为一致。
+    """
+    nlist = len(centroids)
+    if nprobe >= nlist:
+        return [(0, size)], nlist
+
+    d_cent = l2_sq_single(q, centroids)
+    probe = np.argpartition(d_cent, nprobe)[:nprobe]
+
+    ranges: list[tuple[int, int]] = []
+    total = 0
+    for c in probe:
+        lo, hi = int(offsets[c]), int(offsets[c + 1])
+        if hi > lo:
+            ranges.append((lo, hi))
+            total += hi - lo
+
+    if total < k:
+        return [(0, size)], nlist
+    return ranges, nprobe
 
 
 def _assign(x: np.ndarray, centroids: np.ndarray, block_size: int = 4096):
@@ -210,28 +243,10 @@ class IvfIndex:
     def _probe_ranges(self, q: np.ndarray, k: int) -> list[tuple[int, int]]:
         """返回要扫描的簇的连续区间列表 [(lo, hi), ...]。"""
         assert self._centroids is not None and self._offsets is not None
-
-        nprobe = min(self.nprobe, self.nlist)
-        if nprobe >= self.nlist:
-            self.last_probed = self.nlist
-            return [(0, self._size)]
-
-        d_cent = l2_sq_single(q, self._centroids)
-        probe = np.argpartition(d_cent, nprobe)[:nprobe]
-        self.last_probed = nprobe
-
-        ranges = []
-        total = 0
-        for c in probe:
-            lo, hi = int(self._offsets[c]), int(self._offsets[c + 1])
-            if hi > lo:
-                ranges.append((lo, hi))
-                total += hi - lo
-
-        # 极端情况：选中的簇加起来不够 k 条，退化成全量扫描保证结果完整
-        if total < k:
-            self.last_probed = self.nlist
-            return [(0, self._size)]
+        ranges, probed = probe_ranges(
+            self._centroids, self._offsets, self._size, self.nprobe, q, k
+        )
+        self.last_probed = probed
         return ranges
 
     def search(self, queries: np.ndarray, k: int = 10) -> tuple[np.ndarray, np.ndarray]:
