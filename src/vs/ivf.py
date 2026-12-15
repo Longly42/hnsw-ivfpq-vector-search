@@ -284,3 +284,15 @@ class IvfIndex:
 
         self.last_scanned = int(np.mean(scanned))
         return dists, ids
+
+    # ------------------------------------------------------------------ 持久化
+
+    def save(self, path):
+        """落盘到目录，之后可用 IvfIndex.load(path) 以 mmap 方式加载。"""
+        from .storage import save_index
+        return save_index(self, path)
+
+    @classmethod
+    def load(cls, path) -> "IvfIndex":
+        from .storage import load_index
+        return load_index(path)

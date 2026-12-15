@@ -192,6 +192,9 @@ class HnswIndex:
 
     def add(self, vectors: np.ndarray, ids: np.ndarray | None = None) -> "HnswIndex":
         """逐条插入，返回 self 以便链式调用。图是增量构建的，build() 不重建。"""
+        if not isinstance(self._adj, list):
+            # 从磁盘加载的 CSR 邻接表是只读视图；要追加就先物化成 list
+            self._adj = [list(self._adj[i]) for i in range(self._size)]
         vecs = as_matrix(vectors, dtype=np.float32)
         if vecs.shape[1] != self.dim:
             raise ValueError(f"维度不一致：期望 {self.dim}，收到 {vecs.shape[1]}")
@@ -226,3 +229,15 @@ class HnswIndex:
             dists[i] = [d for d, _ in found]
             ids[i] = [node for _, node in found]
         return dists, ids
+
+    # ------------------------------------------------------------------ 持久化
+
+    def save(self, path) -> "Path":
+        """落盘到目录，之后可用 HnswIndex.load(path) 以 mmap 方式加载。"""
+        from .storage import save_index
+        return save_index(self, path)
+
+    @classmethod
+    def load(cls, path) -> "HnswIndex":
+        from .storage import load_index
+        return load_index(path)

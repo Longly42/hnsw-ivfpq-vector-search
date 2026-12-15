@@ -207,7 +207,9 @@ class IvfPqIndex:
     def add(self, vectors: np.ndarray, ids: np.ndarray | None = None) -> "IvfPqIndex":
         """追加向量。build() 之后若已释放原向量，则不允许再追加。"""
         if self._vecs is None:
-            raise RuntimeError("build() 已释放原始向量，无法继续追加；请新建索引")
+            raise RuntimeError(
+                "索引里没有原始向量（build 时已释放，或从磁盘加载），无法继续追加；请新建索引"
+            )
 
         vecs = as_matrix(vectors, dtype=np.float32)
         if vecs.shape[1] != self.dim:
@@ -326,3 +328,15 @@ class IvfPqIndex:
 
         self.last_scanned = int(np.mean(scanned))
         return dists, ids
+
+    # ------------------------------------------------------------------ 持久化
+
+    def save(self, path):
+        """落盘到目录，之后可用 IvfPqIndex.load(path) 以 mmap 方式加载。"""
+        from .storage import save_index
+        return save_index(self, path)
+
+    @classmethod
+    def load(cls, path) -> "IvfPqIndex":
+        from .storage import load_index
+        return load_index(path)

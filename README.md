@@ -4,8 +4,8 @@
 
 面向场景：为 RAG 系统的 16,869 × 768 稠密向量替换暴力扫描（Flat 全量距离计算），在保证召回的前提下把单次检索从线性扫描降到对数级，并把索引内存压到可接受范围。
 
-> 状态：step 4 完成 —— 暴力扫描基线、HNSW 单层图、IVF 粗聚类、**IVF-PQ 量化检索** 已落地
-> （52 个单测通过）；mmap 持久化与多层 HNSW 待实现，路线图见文末。
+> 状态：step 5 完成 —— 暴力扫描基线、HNSW 单层图、IVF 粗聚类、IVF-PQ 量化检索、**mmap 持久化**
+> 已落地（69 个单测通过）；多层 HNSW、faiss 三方比对与接入 RAG 待实现，路线图见文末。
 
 ## 设计目标
 
@@ -51,8 +51,23 @@ PQ `nsubq=96` 把内存从 49.42 MB 压到 3.17 MB（15.6 倍），召回 0.785�
 
 ### 3. 存储与加载
 
-- 图结构（邻接表 + 层级）与量化码本分别落盘，`mmap` 只读映射，避免一次性读进内存。
-- 向量矩阵与码字矩阵行号严格对齐，`id -> 原始向量` 的映射单独维护。
+- **一个索引一个目录**：大数组各自存 `.npy`，参数写 `meta.json`。
+- **mmap 只读映射**：`np.load(mmap_mode="r")` 零拷贝，只有被访问到的页才进页缓存；
+  加载只读 meta 和文件头，耗时约 25 ms，而重建要 10–19 s。
+- **HNSW 邻接表 CSR 化**：内存里是 `list[list[int]]`（插入方便），落盘压成
+  `adj_offsets` + `adj_neighbors`，加载后包一层 `CsrAdjacency` 只读视图，
+  `_adj[node]` 直接切片自 mmap。继续插数据时 `add()` 自动物化成 list。
+- **文件格式带版本号**：`meta.json` 的 `format_version` 不符直接拒绝，避免旧代码读新格式。
+
+```
+indexes/ivfpq_96/            indexes/hnsw_m16/
+├── meta.json                ├── meta.json
+├── codes.npy    1.54 MB     ├── vecs.npy       49.42 MB
+├── codebooks.npy 768 KB     ├── norms.npy        66 KB
+├── centroids.npy 768 KB     ├── adj_offsets.npy 132 KB
+├── offsets.npy    2 KB      └── adj_neighbors.npy 770 KB
+├── orig_ids.npy 132 KB
+```
 
 ## 目录结构
 
@@ -63,7 +78,7 @@ hnsw-ivfpq-vector-search/
 │   ├── hnsw.py          # 单层图构建与束宽搜索（已实现，多层待扩展）
 │   ├── ivf.py           # k-means 粗聚类 + 倒排表（已实现）
 │   ├── ivfpq.py         # 乘积量化 + ADC 查表 + refine 重排（已实现）
-│   ├── storage.py       # mmap 落盘与加载（待实现）
+│   ├── storage.py       # mmap 落盘与加载（已实现）
 │   └── index.py         # 对外统一接口（待实现）
 ├── tests/               # 正确性单测（与朴素实现逐条比对）
 ├── benchmarks/          # 召回率 / 延迟基准
@@ -85,7 +100,7 @@ pip install -r requirements.txt
 ## 测试与基准
 
 ```powershell
-# 正确性单测（52 个用例，裁判为朴素逐元素实现 / 暴力扫描）
+# 正确性单测（69 个用例，裁判为朴素逐元素实现 / 暴力扫描）
 python -m pytest
 
 # 暴力扫描基线：16,869 x 768，Top-10
@@ -101,6 +116,9 @@ python benchmarks/bench_ivf.py --random
 
 # IVF-PQ：nsubq × nprobe 网格 + refine 对照
 python benchmarks/bench_ivfpq.py
+
+# 持久化：落盘 / 加载耗时 / 加载后结果一致性
+python benchmarks/bench_persist.py
 ```
 
 ## 实测（16,869 × 768，真实 bge 向量）
@@ -196,15 +214,30 @@ IVF 这一层**不省内存**：原始向量必须留着做簇内精确计算，
 | 内存受限（百万级语料） | IVF-PQ `nsubq=96` | 15.6 倍压缩，召回 0.785 |
 | 既要压缩又要召回 | IVF-PQ + refine | 召回 0.951，但退回全量内存 |
 
+### 持久化实测（2026-12-15）
+
+| 索引 | 目录大小 | 构建耗时 | 加载耗时 | 加载后检索结果 |
+| --- | --- | --- | --- | --- |
+| IVF-PQ nsubq=96 | 3.18 MB | 10.0 s | 26.2 ms | 与内存版逐条一致 |
+| IVF nlist=256 | 50.37 MB | 0.8 s | 24.0 ms | 逐条一致 |
+| HNSW M=16 | 50.37 MB | 18.9 s | 24.7 ms | 逐条一致 |
+
+加载 25 ms 左右主要是 5–8 次 `np.load` 打开文件和读文件头；重建要 10–19 s，**相差约 400 倍**。
+加载后检索行为不变（IVF-PQ P50 0.38 ms / 召回 0.785，HNSW ef=64 P50 1.74 ms / 召回 1.000）。
+注意这是 mmap 的语义：加载时并没有把那 49 MB 读进内存，只有被查询访问到的页才会进页缓存。
+
+HNSW 的邻接表从 `list[list[int]]` 压成 CSR 后只占 900 KB（16,869 节点、19.7 万条边），
+比 Python 嵌套 list 省一个数量级，而且能直接 mmap。
+
 ## 路线图
 
 - [x] 项目脚手架、虚拟环境、依赖管理
 - [x] 距离度量与暴力扫描基线（作为召回率参照）
-- [x] HNSW：单层 NSW 图 + 启发式邻居选择（28 个单测通过）
+- [x] HNSW：单层 NSW 图 + 启发式邻居选择
 - [ ] HNSW：随机层级分配 + 多层逐层下降
 - [x] IVF 粗聚类 + k-means（倒排表物理重排）
 - [x] PQ 码本训练、编码、ADC 查表、refine 重排
-- [ ] mmap 持久化与加载校验
+- [x] mmap 持久化与加载校验（三类索引落盘 / 加载结果逐条一致）
 - [ ] 基准测试：Recall@10 / P50 延迟，与暴力扫描、faiss 三方比对
 - [ ] 接入既有 RAG 项目，替换暴力实现
 
