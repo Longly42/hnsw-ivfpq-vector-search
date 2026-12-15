@@ -41,7 +41,7 @@ import numpy as np
 
 __all__ = ["CsrAdjacency", "save_index", "load_index", "FORMAT_VERSION"]
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 META_FILE = "meta.json"
 
 
@@ -79,6 +79,7 @@ def _load_array(path: Path, name: str, mmap: bool = True) -> np.ndarray:
 
 def _save_hnsw(index, path: Path) -> dict:
     n = index._size
+    # 第 0 层：CSR
     offsets = np.zeros(n + 1, dtype=np.int64)
     for i in range(n):
         offsets[i + 1] = offsets[i] + len(index._adj[i])
@@ -86,10 +87,29 @@ def _save_hnsw(index, path: Path) -> dict:
     for i in range(n):
         neighbors[offsets[i] : offsets[i + 1]] = index._adj[i]
 
+    # 上层（稀疏）：按层把节点和它们的邻接表拼成一套扁平数组
+    #   upper_nodes[k]        第 k 条记录属于哪个节点
+    #   upper_offsets[k:k+2]  这条记录的邻居在 upper_neighbors 里的区间
+    #   upper_layer_starts[l] 第 l 层从第几条记录开始
+    upper_nodes: list[int] = []
+    upper_offsets: list[int] = [0]
+    upper_neighbors: list[int] = []
+    layer_starts: list[int] = [0]
+    for layer_dict in index._adj_upper:
+        for node, nbrs in layer_dict.items():
+            upper_nodes.append(int(node))
+            upper_neighbors.extend(int(x) for x in nbrs)
+            upper_offsets.append(len(upper_neighbors))
+        layer_starts.append(len(upper_nodes))
+
     _save_array(path, "vecs", index._vecs[:n])
     _save_array(path, "norms", index._norms[:n])
     _save_array(path, "adj_offsets", offsets)
     _save_array(path, "adj_neighbors", neighbors)
+    _save_array(path, "upper_nodes", np.asarray(upper_nodes, dtype=np.int32))
+    _save_array(path, "upper_offsets", np.asarray(upper_offsets, dtype=np.int64))
+    _save_array(path, "upper_neighbors", np.asarray(upper_neighbors, dtype=np.int32))
+    _save_array(path, "upper_layer_starts", np.asarray(layer_starts, dtype=np.int64))
     return {
         "format_version": FORMAT_VERSION,
         "type": "hnsw",
@@ -97,7 +117,9 @@ def _save_hnsw(index, path: Path) -> dict:
         "M": index.M,
         "ef_construction": index.ef_construction,
         "ef_search": index.ef_search,
+        "seed": index.seed,
         "size": int(n),
+        "max_level": int(index.max_level),
         "entry_point": None if index._entry_point is None else int(index._entry_point),
     }
 
@@ -190,10 +212,28 @@ def _load_hnsw(path: Path, meta: dict):
         M=meta["M"],
         ef_construction=meta["ef_construction"],
         ef_search=meta["ef_search"],
+        seed=meta.get("seed", 0),
     )
     index._vecs = _load_array(path, "vecs")
     index._norms = _load_array(path, "norms")
     index._adj = CsrAdjacency(_load_array(path, "adj_offsets"), _load_array(path, "adj_neighbors"))
+
+    # 上层：还原成 list[dict[node, neighbors slice]]
+    max_level = int(meta.get("max_level", 0))
+    adj_upper = []
+    if max_level > 0:
+        nodes = _load_array(path, "upper_nodes")
+        offsets = _load_array(path, "upper_offsets")
+        neighbors = _load_array(path, "upper_neighbors")
+        starts = _load_array(path, "upper_layer_starts")
+        for li in range(max_level):
+            lo, hi = int(starts[li]), int(starts[li + 1])
+            layer: dict[int, np.ndarray] = {}
+            for i in range(lo, hi):
+                layer[int(nodes[i])] = neighbors[int(offsets[i]) : int(offsets[i + 1])]
+            adj_upper.append(layer)
+    index._adj_upper = adj_upper
+    index._max_level = max_level
     index._size = int(meta["size"])
     index._entry_point = meta["entry_point"]
     return index

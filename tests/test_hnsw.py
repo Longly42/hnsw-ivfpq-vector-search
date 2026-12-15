@@ -161,3 +161,59 @@ def test_k_limited_by_size_and_ef():
     dists, ids = index.search(vecs[:2], k=50)
     assert dists.shape == (2, 20)
     assert ids.shape == (2, 20)
+
+
+# ------------------------------------------------------------------ 多层结构
+
+def test_layer_sizes_decay_and_nest():
+    vecs = make_vectors(800, 16, seed=21)
+    index = HnswIndex(dim=16, M=8, ef_construction=32, seed=0)
+    index.add(vecs)
+
+    sizes = index.layer_sizes
+    assert sizes[0] == index.size
+    assert index.max_level >= 1                       # 800 个节点肯定不止一层
+    assert all(sizes[i + 1] <= sizes[i] for i in range(len(sizes) - 1))
+    assert sizes[-1] >= 1
+
+    # 第 l 层的节点集合必须是第 l-1 层的子集
+    for layer in range(1, len(sizes)):
+        upper = set(index._adj_upper[layer - 1].keys())
+        lower = (set(range(index.size)) if layer == 1
+                 else set(index._adj_upper[layer - 2].keys()))
+        assert upper <= lower
+
+
+def test_entry_point_lives_on_top_layer():
+    vecs = make_vectors(500, 16, seed=22)
+    index = HnswIndex(dim=16, M=8, ef_construction=32, seed=0)
+    index.add(vecs)
+    assert index.max_level >= 1
+    assert index.entry_point in index._adj_upper[index.max_level - 1]
+
+
+def test_multi_layer_recall_still_good():
+    vecs = make_vectors(600, 16, seed=23)
+    queries = make_vectors(20, 16, seed=24)
+    _, want = BruteForceIndex(dim=16).add(vecs).search(queries, k=10)
+
+    index = HnswIndex(dim=16, M=8, ef_construction=48, ef_search=64, seed=0)
+    index.add(vecs)
+    _, got = index.search(queries, k=10)
+    assert recall_at_k(got, want, 10) >= 0.95
+
+
+def test_same_seed_reproducible():
+    vecs = make_vectors(300, 16, seed=25)
+    a = HnswIndex(dim=16, M=8, ef_construction=32, seed=7).add(vecs)
+    b = HnswIndex(dim=16, M=8, ef_construction=32, seed=7).add(vecs)
+    assert a.layer_sizes == b.layer_sizes
+    assert np.array_equal(a.search(vecs[:5], k=10)[1], b.search(vecs[:5], k=10)[1])
+
+
+def test_search_does_not_mutate_structure():
+    vecs = make_vectors(300, 16, seed=26)
+    index = HnswIndex(dim=16, M=8, ef_construction=32, seed=0).add(vecs)
+    before = index.layer_sizes
+    index.search(vecs[:5], k=10)
+    assert index.layer_sizes == before

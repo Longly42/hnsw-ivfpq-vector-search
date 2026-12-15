@@ -152,6 +152,17 @@ def test_hnsw_loaded_adjacency_is_csr_mmap(tmp_path):
         assert list(loaded._adj[i]) == list(index._adj[i])
 
 
+def test_hnsw_loaded_upper_layers_match(tmp_path):
+    index, _ = build_hnsw()
+    loaded = HnswIndex.load(index.save(tmp_path / "hnsw"))
+    assert loaded.max_level == index.max_level
+    assert loaded.layer_sizes == index.layer_sizes
+    for layer in range(index.max_level):
+        assert set(loaded._adj_upper[layer].keys()) == set(index._adj_upper[layer].keys())
+        for node in index._adj_upper[layer]:
+            assert list(loaded._adj_upper[layer][node]) == list(index._adj_upper[layer][node])
+
+
 def test_hnsw_loaded_can_still_insert(tmp_path):
     index, x = build_hnsw()
     loaded = HnswIndex.load(index.save(tmp_path / "hnsw"))

@@ -72,6 +72,7 @@ def main() -> None:
     build_s = time.perf_counter() - t0
     print(f"构建耗时             : {build_s:.1f} s（{len(vecs) / build_s:.0f} 条/s）")
     print(f"平均出度 / 上限      : {index.average_degree:.1f} / {M}")
+    print(f"层数 / 每层节点数    : {index.max_level + 1} 层 {index.layer_sizes}")
 
     print("-" * 80)
     print(f"{'efSearch':>8}  {'Recall@10':>10}  {'P50(ms)':>9}  {'P95(ms)':>9}  "
