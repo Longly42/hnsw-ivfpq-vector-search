@@ -4,8 +4,8 @@
 
 面向场景：为 RAG 系统的 16,869 × 768 稠密向量替换暴力扫描（Flat 全量距离计算），在保证召回的前提下把单次检索从线性扫描降到对数级，并把索引内存压到可接受范围。
 
-> 状态：step 7 完成 —— 暴力扫描基线、**HNSW 多层图**、IVF 粗聚类、IVF-PQ 量化检索、mmap 持久化、**faiss 三方比对**
-> 已落地（75 个单测通过）；只剩接入 RAG 项目替换暴力实现，路线图见文末。
+> 状态：step 8 完成 —— 暴力扫描基线、**HNSW 多层图**、IVF 粗聚类、IVF-PQ 量化检索、mmap 持久化、faiss 三方比对、**统一入口 + 接入 RAG**
+> 已落地（86 个单测通过）；路线图全部勾完，见文末。
 
 ## 设计目标
 
@@ -83,7 +83,7 @@ hnsw-ivfpq-vector-search/
 │   ├── ivf.py           # k-means 粗聚类 + 倒排表（已实现）
 │   ├── ivfpq.py         # 乘积量化 + ADC 查表 + refine 重排（已实现）
 │   ├── storage.py       # mmap 落盘与加载（已实现）
-│   └── index.py         # 对外统一接口（待实现）
+│   └── index.py         # 对外统一入口 build/load/save + cosine 换算（已实现）
 ├── tests/               # 正确性单测（与朴素实现逐条比对）
 ├── benchmarks/          # 召回率 / 延迟基准
 ├── data/                # 向量数据（不入库）
@@ -307,7 +307,22 @@ faiss 只用于离线比对，**不进 `requirements.txt`**，零向量库依赖
 - [x] PQ 码本训练、编码、ADC 查表、refine 重排
 - [x] mmap 持久化与加载校验（三类索引落盘 / 加载结果逐条一致）
 - [x] 基准测试：Recall@10 / P50 延迟，与暴力扫描、faiss 三方比对（参数对齐，召回互证）
-- [ ] 接入既有 RAG 项目，替换暴力实现
+- [x] 统一入口 `index.py`（`build_index` / `load_index` / `save_index` + `cosine_from_l2`）
+- [x] 接入既有 RAG 项目：`vector_hnsw.py` 可选后端替换暴力扫描（`--mode vector_hnsw` / `rrf_hnsw`）
+
+## 接入 RAG 的实测（2026-12-16）
+
+`rag-hybrid-retrieval-qa` 项目用 `vs.index` 的 `build_index("hnsw", …)` 构建 M=16/efC=64 的
+HNSW 索引（4 层，落盘 `data/index/hnsw_m16/`），以 `--mode vector_hnsw` / `rrf_hnsw` 作为可选
+向量后端。120 题（108 正）对比：
+
+| 模式 | Recall@5 | Recall@50 |
+| --- | --- | --- |
+| 暴力内积 | 0.5046 | 0.7469 |
+| HNSW（ef=128） | 0.5093 | 0.7377 |
+
+召回代价 < 1.5%（全在 identifier 类），Recall@5 甚至微升——近似搜索在成簇语料上偶尔更稳。
+这是「接口透明、可替换」路线的兑现：上层 RRF / 重排 / 生成一行未改。
 
 ## 评测口径
 
